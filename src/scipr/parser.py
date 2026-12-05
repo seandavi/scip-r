@@ -36,6 +36,8 @@ Design notes (see README for the full write-up):
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypedDict
@@ -870,6 +872,7 @@ class DocumentIndexer:
         self.external_refs: dict[str, ExternalRef] = {}
         self.symbols_emitted: set[str] = set()
         self.guessed_positions: list[GuessedPosition] = []
+        self._loaded_packages: set[str] = set()
         self._counter = LocalCounter()
         self._enclosing: str | None = None
         self._stmt: Node | None = None
@@ -1055,8 +1058,31 @@ class DocumentIndexer:
         """Walk every top-level statement of a parsed file."""
         for stmt in root.children:
             self._stmt = stmt
+            if "Package" not in self.package.fields and stmt.type == "call":
+                self._track_package_load(stmt)
             self.walk(stmt, None)
         self._stmt = None
+
+    def _track_package_load(self, call: Node) -> None:
+        """Collect literal package loads as context for guesses in loose scripts."""
+        function = _call_name(self.src, call)
+        if function not in {"library", "require", "requireNamespace"}:
+            return
+        args = _match_args(self.src, call, ("package", "help", "pos", "lib.loc", "character.only"))
+        package = args.get("package")
+        if package is None:
+            return
+        name = _string_value(self.src, package)
+        char_only = args.get("character.only")
+        if (
+            name is None
+            and function != "requireNamespace"
+            and package.type == "identifier"
+            and (char_only is None or self.text(char_only) == "FALSE")
+        ):
+            name = self.text(package)
+        if name and re.fullmatch(r"[A-Za-z][A-Za-z0-9.]*", name):
+            self._loaded_packages.add(name)
 
     # -- walking -------------------------------------------------------------
 
@@ -1342,7 +1368,11 @@ class DocumentIndexer:
             )
             ref = ExternalRef(GUESSED_PACKAGE, name, is_call=True, guessed=True, via="guess")
             self.note_external(ref)
-            self.emit_occurrence(node, ref.symbol)
+            note = None
+            if self._loaded_packages:
+                packages = ", ".join(sorted(self._loaded_packages))
+                note = f"{GUESSED_NOTE} Possible packages loaded in this script: {packages}."
+            self.emit_occurrence(node, ref.symbol, override_documentation=note)
             return
         # Bare unresolved identifier read (not a call, not local, not
         # top-level): most often a base-R constant or a name from a
