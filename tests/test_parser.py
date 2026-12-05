@@ -877,3 +877,168 @@ def test_size_stamps(testpkg_index: scip.Index, testpkg_dir: Path) -> None:
     assert stamps["source_files"] == str(len(files))
     assert stamps["source_bytes"] == str(sum(f.stat().st_size for f in files))
     assert stamps["source_lines"] == str(sum(len(f.read_text().splitlines()) for f in files))
+
+
+# --- runtime S3 registration (#59) and namespace writes (#60) -----------------
+
+
+def _diags(idx: scip.Index) -> list[tuple[str, str]]:
+    return [
+        (d.code, d.message)
+        for doc in idx.documents
+        for o in doc.occurrences
+        for d in o.diagnostics
+    ]
+
+
+def test_runtime_s3_registration_links_method_to_generic(make_package: MakePackage) -> None:
+    root = make_package(
+        {
+            "R/methods.R": (
+                "vec_proxy.sfc_POINT <- function(x, ...) x\n"
+                "print.foo <- function(x, ...) x\n"
+                "my_fmt <- function(x, ...) 'f'\n"
+                "summary.bar <- function(object, ...) NULL\n"
+                "tbl_vars.dt <- function(x) NULL\n"
+            ),
+            "R/zzz.R": (
+                ".onLoad <- function(libname, pkgname) {\n"
+                '  s3_register("vctrs::vec_proxy", "sfc_POINT")\n'
+                '  registerS3method("print", "foo", envir = asNamespace("pkg"),\n'
+                "    method = print.foo)\n"
+                '  .S3method("format", "foo", "my_fmt")\n'
+                '  register_s3_method("dplyr", "tbl_vars", "dt")\n'
+                '  vctrs::s3_register("base::summary", "bar")\n'
+                "}\n"
+            ),
+        }
+    )
+    idx = build_index(root)
+    rels = {
+        s.symbol.split(" ")[-1]: [r.symbol for r in s.relationships if r.is_implementation]
+        for doc in idx.documents
+        for s in doc.symbols
+    }
+    assert rels["vec_proxy.sfc_POINT()."] == ["scip-r . vctrs . vec_proxy()."]
+    assert rels["print.foo()."] == ["scip-r . base . print()."]
+    assert rels["my_fmt()."] == ["scip-r . base . format()."]
+    assert rels["tbl_vars.dt()."] == ["scip-r . dplyr . tbl_vars()."]
+    assert rels["summary.bar()."] == ["scip-r . base . summary()."]
+    ext = {s.symbol: s.documentation[0] for s in idx.external_symbols}
+    assert "guessed" in ext["scip-r . base . print()."]  # resolve will fill it in
+    assert ext["scip-r . vctrs . vec_proxy()."] == "vctrs::vec_proxy"
+    # the generic string at the call site references the generic
+    zzz = symbols_at(idx, "R/zzz.R")
+    assert zzz["scip-r . vctrs . vec_proxy()."] == [[1, 14, 32]]
+    assert sorted(_diags(idx))[0] == (
+        "s3-dynamic-registration",
+        "registers S3 method base::summary for class bar at runtime",
+    )
+    args = index_arguments(idx)
+    assert args["s3_dynamic_registrations"] == "5"
+    assert args["s3_dynamic_unresolved"] == "0"
+
+
+def test_runtime_s3_registration_non_literal_is_flagged(make_package: MakePackage) -> None:
+    root = make_package(
+        {
+            "R/zzz.R": (
+                "s3_register <- function(generic, class, method = NULL) {\n"
+                "  registerS3method(generic, class, method)\n"  # vendored helper: skipped
+                "}\n"
+                ".onLoad <- function(...) {\n"
+                "  for (type in types) s3_register('vctrs::vec_proxy', type)\n"
+                "}\n"
+            )
+        }
+    )
+    idx = build_index(root)
+    assert _diags(idx) == [
+        (
+            "s3-dynamic-registration-unresolved",
+            "registers an S3 method at runtime; generic or class is not a literal (inside a loop)",
+        )
+    ]
+    # the diagnostic sits on the s3_register call occurrence
+    occ = next(o for o in idx.documents[0].occurrences if o.diagnostics)
+    assert list(occ.range) == [4, 22, 33]
+    assert index_arguments(idx)["s3_dynamic_unresolved"] == "1"
+
+
+def test_namespace_writes_are_write_access(make_package: MakePackage) -> None:
+    root = make_package(
+        {
+            "R/zzz.R": (
+                "patch <- function() {\n"
+                '  (unlockBinding)("cbind.data.frame", baseenv())\n'
+                '  assign("cbind.data.frame", function(...) NULL, envir = asNamespace("base"))\n'
+                '  utils::assignInNamespace("rbind.data.frame", my_rbind, "base")\n'
+                '  assign("opt", 1, envir = getNamespace("other"))\n'
+                '  assign("cache", 1, envir = .cache)\n'  # not a namespace: ignored
+                '  assign("own", 1, envir = asNamespace("pkg"))\n'
+                "}\n"
+            )
+        }
+    )
+    idx = build_index(root)
+    writes = [
+        (r[0], s)
+        for r, s, roles in occurrences(idx, "R/zzz.R")
+        if roles & scip.SymbolRole.WriteAccess
+    ]
+    assert writes == [
+        (1, "scip-r . base . cbind.data.frame()."),
+        (2, "scip-r . base . cbind.data.frame()."),
+        (3, "scip-r . base . rbind.data.frame()."),
+        (4, "scip-r . other . opt."),
+        (6, "scip-r cran pkg 1.0.0 own."),
+    ]
+    assert [d for d in _diags(idx)][1] == (
+        "namespace-write",
+        "assign() writes base::cbind.data.frame at runtime",
+    )
+    assert len(_diags(idx)) == 4  # the own-namespace write is not flagged
+    ext = {s.symbol: s.documentation[0] for s in idx.external_symbols}
+    assert "written at runtime" in ext["scip-r . base . cbind.data.frame()."]
+    assert index_arguments(idx)["namespace_writes"] == "4"
+
+
+def test_for_body_is_walked_once(make_package: MakePackage) -> None:
+    root = make_package({"R/a.R": "f <- function(xs) {\n  for (x in xs) g(x)\n}\n"})
+    occ = occurrences(build_index(root), "R/a.R")
+    assert [r for r, _, _ in occ].count([1, 16, 17]) == 1
+
+
+def test_runtime_s3_registration_review_cases(make_package: MakePackage) -> None:
+    root = make_package(
+        {
+            "R/a.R": (
+                "filter <- function(x) x\n"
+                "filter.foo <- function(x, ...) x\n"
+                "print.bar <- function(x, ...) x\n"
+                "impl <- function(x, ...) x\n"
+                "format.baz <- impl\n"
+                ".onLoad <- function(...) {\n"
+                '  vctrs::s3_register("dplyr::filter", "foo")\n'  # explicit pkg beats local
+                '  (registerS3method)(gen = "print", "bar", print.bar)\n'  # partial + parens
+                '  registerS3method("format", "baz", format.baz)\n'  # alias promoted
+                "}\n"
+            )
+        }
+    )
+    idx = build_index(root)
+    rels = {
+        s.symbol.split(" ")[-1]: [r.symbol for r in s.relationships if r.is_implementation]
+        for s in idx.documents[0].symbols
+    }
+    assert rels["filter.foo()."] == ["scip-r . dplyr . filter()."]
+    assert rels["print.bar()."] == ["scip-r . base . print()."]
+    assert rels["format.baz()."] == ["scip-r . base . format()."]
+    # every registration's diagnostic sits on the registering call's name
+    occ = idx.documents[0].occurrences
+    flagged = [(list(o.range), o.symbol.split(" ")[-1]) for o in occ if o.diagnostics]
+    assert flagged == [
+        ([6, 9, 20], "s3_register()."),
+        ([7, 3, 19], "registerS3method()."),
+        ([8, 2, 18], "registerS3method()."),
+    ]

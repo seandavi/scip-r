@@ -6,8 +6,25 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-05
+
 ### Added
 
+- Runtime S3 registration (#59): `registerS3method()`, `.S3method()`,
+  `s3_register()` and `register_s3_method()` calls with literal arguments
+  link the method to its generic like NAMESPACE `S3method`, and the
+  generic string references the generic symbol. Each call site carries a
+  `s3-dynamic-registration` diagnostic, or
+  `s3-dynamic-registration-unresolved` (noting when it sits in a loop)
+  when the generic or class is not a literal.
+- Namespace writes (#60): `assign(envir = asNamespace()/getNamespace()/
+  baseenv())`, `assignInNamespace()` and `unlockBinding()` with a literal
+  name are `WriteAccess` occurrences on the target symbol; writes into
+  another package's namespace carry a `namespace-write` warning
+  diagnostic. Calls through a parenthesized callee (`(unlockBinding)(...)`)
+  are recognized.
+- New `tool_info.arguments` stamps: `s3_dynamic_registrations`,
+  `s3_dynamic_unresolved`, `namespace_writes`.
 - Parse diagnostics: every index stamps `parse_errors` and
   `parse_error_documents` (tree-sitter error and missing nodes) into
   `tool_info.arguments`; `build_index(diagnostics_out=...)` returns the
@@ -113,6 +130,8 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The body of a `for` loop was indexed twice, duplicating every
+  occurrence inside it.
 - Documents now declare `UTF8CodeUnitOffsetFromLineStart`, matching the
   byte columns tree-sitter reports (#11).
 - `x$field` / `x@slot` no longer emit a reference to a top-level symbol
@@ -149,5 +168,6 @@ uses [Semantic Versioning](https://semver.org/).
 Initial prototype: two-pass tree-sitter indexer, argparse CLI, untested
 languageserver resolver script.
 
-[Unreleased]: https://github.com/seandavi/scip-r/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/seandavi/scip-r/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/seandavi/scip-r/compare/v0.1.0...v0.3.0
 [0.1.0]: https://github.com/seandavi/scip-r/releases/tag/v0.1.0

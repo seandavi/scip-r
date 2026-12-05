@@ -17,6 +17,15 @@ Design notes (see README for the full write-up):
       -- SCIP "local" symbols, scoped to one function
     * ``pkg::fun`` / ``pkg:::fun`` -- references to external symbols; the
       ``:::`` form is recorded on the occurrence
+    * runtime S3 registration (``registerS3method``, ``.S3method``,
+      ``s3_register``, ``register_s3_method``): literal arguments link the
+      method to its generic like NAMESPACE ``S3method``; every call site
+      carries a diagnostic, flagged unresolved when the arguments are not
+      literal
+    * writes into a namespace (``assign(envir = asNamespace("pkg"))``,
+      ``assignInNamespace``, ``unlockBinding``) with a literal name are
+      ``WriteAccess`` occurrences on the target symbol, with a diagnostic
+      when the namespace is another package's
     * bare calls to names that resolve to nothing above are treated as
       calls into "base" R and flagged as guesses; ``scip-r resolve`` can
       replace them with real answers.
@@ -79,6 +88,35 @@ GUESSED_PACKAGE = "base"
 GUESSED_NOTE = "(unresolved call target; guessed to be base/attached R, not confirmed)"
 IMPORTED_NOTE = "(imported via NAMESPACE importFrom)"
 S3_GENERIC_NOTE = "(generic of an S3 method registered in NAMESPACE; package guessed)"
+S3_DYNAMIC_NOTE = "(generic of an S3 method registered at runtime; package guessed)"
+NAMESPACE_WRITE_NOTE = "(binding written at runtime from another package)"
+
+# Diagnostic codes attached to occurrences (``Diagnostic.source`` is "scip-r").
+DIAG_S3_REGISTRATION = "s3-dynamic-registration"
+DIAG_S3_REGISTRATION_UNRESOLVED = "s3-dynamic-registration-unresolved"
+DIAG_NAMESPACE_WRITE = "namespace-write"
+
+# Runtime S3 registration calls -> their formals, in R's argument order.
+# ``s3_register`` is the vctrs/rlang standalone helper (generic given as
+# "pkg::generic"); ``register_s3_method`` is the older helper copied into
+# many tidyverse packages. Both default the method to ``generic.class``.
+S3_REGISTRARS: dict[str, tuple[str, ...]] = {
+    "registerS3method": ("genname", "class", "method", "envir"),
+    ".S3method": ("generic", "class", "method"),
+    "s3_register": ("generic", "class", "method"),
+    "register_s3_method": ("pkg", "generic", "class", "fun"),
+}
+_REGISTRAR_BYTES = tuple(n.encode() for n in S3_REGISTRARS)
+# Calls that write a binding into an environment that may be a namespace.
+NAMESPACE_WRITERS: dict[str, tuple[str, ...]] = {
+    "assign": ("x", "value", "pos", "envir", "inherits", "immediate"),
+    "assignInNamespace": ("x", "value", "ns", "pos", "envir"),
+    "unlockBinding": ("sym", "env"),
+}
+LOOP_NODES = frozenset({"for_statement", "while_statement", "repeat_statement"})
+LITERAL_NODES = frozenset(
+    {"string", "integer", "float", "complex", "true", "false", "null", "na", "inf", "nan"}
+)
 EXPORTED_DOC = "@export"
 
 # Calls that define classes, generics and methods. Recognised by name only
@@ -236,7 +274,8 @@ class ExternalRef:
     name: str
     is_call: bool
     guessed: bool  # True if resolved by base-R fallback rather than pkg::fn
-    via: str = "namespace_operator"  # namespace_operator | importFrom | guess | S3method
+    # namespace_operator | importFrom | guess | S3method | S3register | namespace_write
+    via: str = "namespace_operator"
     descriptor_override: str | None = None  # for class references
 
     @property
@@ -253,6 +292,10 @@ class ExternalRef:
             return f"{doc}  {IMPORTED_NOTE}"
         if self.via == "S3method" and self.guessed:
             return f"{doc}  {S3_GENERIC_NOTE}"
+        if self.via == "S3register" and self.guessed:
+            return f"{doc}  {S3_DYNAMIC_NOTE}"
+        if self.via == "namespace_write":
+            return f"{doc}  {NAMESPACE_WRITE_NOTE}"
         return doc
 
 
@@ -359,9 +402,18 @@ def _assignment_parts(src: bytes, node: Node) -> Assignment | None:
     return Assignment(target=target, name=name, value=value)
 
 
+def _callee(node: Node) -> Node | None:
+    """Function node of a ``call``, unwrapping parentheses: ``(f)(...)`` calls
+    ``f`` (a trick packages use to hide calls from R CMD check)."""
+    fn = node.child_by_field_name("function")
+    while fn is not None and fn.type == "parenthesized_expression":
+        fn = fn.child_by_field_name("body")
+    return fn
+
+
 def _call_name(src: bytes, node: Node) -> str | None:
     """Callee name of a ``call`` node when it is ``f(...)`` or ``pkg::f(...)``."""
-    fn = node.child_by_field_name("function")
+    fn = _callee(node)
     if fn is None:
         return None
     if fn.type == "identifier":
@@ -409,6 +461,152 @@ def _call_args(src: bytes, node: Node) -> list[tuple[str | None, Node]]:
             continue
         name_node = a.child_by_field_name("name")
         out.append((_decode(src, name_node) if name_node is not None else None, value))
+    return out
+
+
+def _match_args(src: bytes, node: Node, formals: tuple[str, ...]) -> dict[str, Node]:
+    """R argument matching for a call against ``formals``: exact names, then
+    unique partial names, then positional arguments fill the remaining
+    formals in order. Empty arguments (``f(a, , b)``) are not seen."""
+    args = _call_args(src, node)
+    out = {n: v for n, v in args if n in formals}
+    for n, v in args:
+        if n is not None and n not in formals:
+            hits = [f for f in formals if f.startswith(n) and f not in out]
+            if len(hits) == 1:
+                out[hits[0]] = v
+    free = iter(f for f in formals if f not in out)
+    for n, v in args:
+        if n is None:
+            f = next(free, None)
+            if f is None:
+                break
+            out[f] = v
+    return out
+
+
+@dataclass(frozen=True)
+class S3Registration:
+    """A runtime S3 registration call. Fields are ``None`` where the
+    argument is not a string literal (or, for ``method``, an anonymous
+    function)."""
+
+    generic: str | None
+    generic_package: str | None
+    cls: str | None
+    method: str | None
+    generic_node: Node | None
+
+    @property
+    def resolved(self) -> bool:
+        return self.generic is not None and self.cls is not None
+
+
+def _s3_registration(src: bytes, node: Node) -> S3Registration | None:
+    if node.type != "call":
+        return None
+    name = _call_name(src, node)
+    formals = S3_REGISTRARS.get(name or "")
+    if formals is None:
+        return None
+    a = _match_args(src, node, formals)
+
+    def lit(key: str) -> str | None:
+        v = a.get(key)
+        return _string_value(src, v) if v is not None else None
+
+    pkg: str | None = None
+    if name == "register_s3_method":
+        gen_key, method_key, pkg = "generic", "fun", lit("pkg")
+    else:
+        gen_key, method_key = formals[0], "method"
+    generic, cls = lit(gen_key), lit("class")
+    if name == "s3_register" and generic is not None and "::" in generic:
+        pkg, generic = generic.split("::", 1)
+    method_node = a.get(method_key)
+    method: str | None = None
+    if method_node is None or method_node.type == "null":
+        if generic is not None and cls is not None:
+            method = f"{generic}.{cls}"
+    elif method_node.type == "identifier":
+        method = _decode(src, method_node)
+    else:
+        method = _string_value(src, method_node)
+    return S3Registration(generic, pkg, cls, method, a.get(gen_key))
+
+
+@dataclass(frozen=True)
+class NamespaceWrite:
+    """``assign`` / ``assignInNamespace`` / ``unlockBinding`` aimed at a
+    namespace, with a literal binding name."""
+
+    function: str
+    package: str
+    name: str
+    name_node: Node
+    value: Node | None
+
+
+def _namespace_of(src: bytes, node: Node) -> str | None:
+    """Package named by ``asNamespace("pkg")``, ``getNamespace("pkg")``,
+    ``baseenv()``, ``.BaseNamespaceEnv`` or a bare ``"pkg"`` string."""
+    if node.type == "string":
+        return _string_value(src, node)
+    if node.type == "identifier":
+        return "base" if _decode(src, node) == ".BaseNamespaceEnv" else None
+    if node.type != "call":
+        return None
+    fn = _call_name(src, node)
+    if fn == "baseenv":
+        return "base"
+    if fn in ("asNamespace", "getNamespace"):
+        args = _call_args(src, node)
+        return _string_value(src, args[0][1]) if args else None
+    return None
+
+
+def _namespace_write(src: bytes, node: Node) -> NamespaceWrite | None:
+    if node.type != "call":
+        return None
+    fn = _call_name(src, node)
+    formals = NAMESPACE_WRITERS.get(fn or "")
+    if fn is None or formals is None:
+        return None
+    a = _match_args(src, node, formals)
+    name_node = a.get(formals[0])
+    env = next((a[k] for k in ("ns", "envir", "env", "pos") if k in a), None)
+    if name_node is None or env is None:
+        return None
+    name = _string_value(src, name_node)
+    if fn == "assign" and env.type == "string":
+        return None  # assign(envir = "x") is an error in R, not a namespace
+    pkg = _namespace_of(src, env)
+    if name is None or pkg is None:
+        return None
+    return NamespaceWrite(fn, pkg, name, name_node, a.get("value"))
+
+
+def collect_s3_registrations(
+    files: list[Path], sources: dict[Path, bytes] | None = None
+) -> list[S3Method]:
+    """Runtime S3 registrations with literal generic, class and method name,
+    anywhere in the package (usually inside ``.onLoad``)."""
+    parser = Parser(R_LANGUAGE)
+    out: list[S3Method] = []
+    for path in files:
+        src = sources[path] if sources is not None else path.read_bytes()
+        if not any(b in src for b in _REGISTRAR_BYTES):
+            continue  # cheap prefilter: most files register nothing
+        stack = [parser.parse(src).root_node]
+        while stack:
+            node = stack.pop()
+            reg = _s3_registration(src, node)
+            if reg is not None and reg.resolved and reg.method is not None:
+                assert reg.generic is not None and reg.cls is not None
+                out.append(
+                    S3Method(reg.generic, reg.cls, reg.method, reg.generic_package, dynamic=True)
+                )
+            stack.extend(node.children)
     return out
 
 
@@ -649,15 +847,21 @@ class DocumentIndexer:
         package: PackageInfo,
         top_level: dict[str, TopLevelSymbol],
         namespace: NamespaceInfo | None = None,
+        s3_registrations: list[S3Method] | None = None,
     ) -> None:
         self.src = src
         self.relative_path = relative_path
         self.package = package
         self.top_level = top_level
         self.namespace = namespace
-        self.s3_methods: dict[str, S3Method] = (
-            {m.method: m for m in namespace.s3methods} if namespace else {}
-        )
+        # NAMESPACE entries win over runtime registrations of the same method.
+        self.s3_methods: dict[str, S3Method] = {
+            m.method: m
+            for m in [*(s3_registrations or []), *(namespace.s3methods if namespace else [])]
+        }
+        self.n_s3_registrations = 0
+        self.n_s3_unresolved = 0
+        self.n_namespace_writes = 0
         self.document = scip.Document(
             relative_path=relative_path,
             language="R",
@@ -750,19 +954,102 @@ class DocumentIndexer:
                     self._add_relationship(info, target)
         elif sym.kind == "function" and sym.name in self.s3_methods:
             m = self.s3_methods[sym.name]
-            generic = self.top_level.get(m.generic)
-            if generic is not None and generic.is_function:
-                self._add_relationship(info, self.top_level_symbol_string(generic))
-            else:
-                ref = ExternalRef(
-                    m.generic_package or GUESSED_PACKAGE,
-                    m.generic,
-                    is_call=True,
-                    guessed=m.generic_package is None,
-                    via="S3method",
+            self._add_relationship(
+                info, self._s3_generic_symbol(m.generic, m.generic_package, dynamic=m.dynamic)
+            )
+
+    def _s3_generic_symbol(self, generic: str, package: str | None, *, dynamic: bool) -> str:
+        """Symbol of an S3 generic: this package's function of that name if
+        there is one, else an external (guessed-base when ``package`` is
+        ``None``)."""
+        sym = self.top_level.get(generic)
+        if sym is not None and sym.is_function and package in (None, self.package.name):
+            return self.top_level_symbol_string(sym)
+        ref = ExternalRef(
+            package or GUESSED_PACKAGE,
+            generic,
+            is_call=True,
+            guessed=package is None,
+            via="S3register" if dynamic else "S3method",
+        )
+        self.note_external(ref)
+        return ref.symbol
+
+    @staticmethod
+    def _diagnose(occ: Any, severity: int, code: str, message: str) -> None:
+        d = occ.diagnostics.add()
+        d.severity = severity
+        d.code = code
+        d.message = message
+        d.source = "scip-r"
+
+    def _handle_s3_registration(self, node: Node, reg: S3Registration, first: int) -> None:
+        """Point the generic string at its symbol and put a diagnostic on the
+        registering call's occurrence (``first``, emitted by ``_walk_call``)."""
+        occs = self.document.occurrences
+        fn = _callee(node)
+        if fn is not None and fn.type == "namespace_operator":
+            fn = fn.child_by_field_name("rhs")
+        callee = occs[first] if len(occs) > first else None
+        if callee is None or fn is None or list(callee.range) != list(_node_range(fn)):
+            callee = None  # defensive: _walk_call emits the callee first
+        if reg.resolved:
+            assert reg.generic is not None and reg.generic_node is not None
+            self.n_s3_registrations += 1
+            self.emit_occurrence(
+                reg.generic_node,
+                self._s3_generic_symbol(reg.generic, reg.generic_package, dynamic=True),
+            )
+            qualified = reg.generic
+            if reg.generic_package:
+                qualified = f"{reg.generic_package}::{qualified}"
+            severity = scip.Severity.Information
+            code = DIAG_S3_REGISTRATION
+            message = f"registers S3 method {qualified} for class {reg.cls} at runtime"
+        else:
+            self.n_s3_unresolved += 1
+            in_loop = False
+            p = node.parent
+            while p is not None and not in_loop:
+                in_loop = p.type in LOOP_NODES
+                p = p.parent
+            severity = scip.Severity.Information
+            code = DIAG_S3_REGISTRATION_UNRESOLVED
+            message = "registers an S3 method at runtime; generic or class is not a literal"
+            if in_loop:
+                message += " (inside a loop)"
+        if callee is not None:
+            self._diagnose(callee, severity, code, message)
+
+    def _handle_namespace_write(self, w: NamespaceWrite) -> None:
+        # ponytail: bindings patched this way are nearly always functions, so
+        # anything but a literal value (and unlockBinding) is assumed to be one.
+        is_fn = w.value is None or w.value.type not in LITERAL_NODES
+        write = scip.SymbolRole.WriteAccess
+        if w.package == self.package.name:
+            sym = self.top_level.get(w.name)
+            symbol = (
+                self.top_level_symbol_string(sym)
+                if sym is not None
+                else symbol_string(
+                    self.package.name,
+                    self.package.version,
+                    descriptor_for(w.name, is_function=is_fn),
+                    manager=self.package.manager,
                 )
-                self.note_external(ref)
-                self._add_relationship(info, ref.symbol)
+            )
+            self.emit_occurrence(w.name_node, symbol, write)
+            return
+        ref = ExternalRef(w.package, w.name, is_call=is_fn, guessed=False, via="namespace_write")
+        self.note_external(ref)
+        self.emit_occurrence(w.name_node, ref.symbol, write)
+        self.n_namespace_writes += 1
+        self._diagnose(
+            self.document.occurrences[-1],
+            scip.Severity.Warning,
+            DIAG_NAMESPACE_WRITE,
+            f"{w.function}() writes {w.package}::{w.name} at runtime",
+        )
 
     def index(self, root: Node) -> None:
         """Walk every top-level statement of a parsed file."""
@@ -799,7 +1086,16 @@ class DocumentIndexer:
                 # assign("name", value): record the definition, then walk the
                 # call normally so `assign` itself is still a reference.
                 self._handle_assignment(parts, scope)
+            first = len(self.document.occurrences)
             self._walk_call(node, scope)
+            reg = _s3_registration(self.src, node)
+            if reg is not None:
+                # Skip the body of a vendored helper such as s3_register(),
+                # whose inner registerS3method() call is never literal.
+                if self._enclosing not in S3_REGISTRARS:
+                    self._handle_s3_registration(node, reg, first)
+            elif (w := _namespace_write(self.src, node)) is not None:
+                self._handle_namespace_write(w)
             return
 
         if t == "argument":
@@ -908,7 +1204,7 @@ class DocumentIndexer:
             if definer is not None:
                 self._walk_definer(node, definer, scope)
                 return
-        fn = node.child_by_field_name("function")
+        fn = _callee(node)
         args = node.child_by_field_name("arguments")
         if fn is not None:
             if fn.type == "identifier":
@@ -925,7 +1221,7 @@ class DocumentIndexer:
         sym = self.top_level.get(key)
         if sym is not None:
             self.emit_top_level_definition(sym, definer.name_node)
-        fn = node.child_by_field_name("function")
+        fn = _callee(node)
         if fn is not None:
             if fn.type == "identifier":
                 self.handle_name_use(fn, scope, is_call=True)
@@ -991,7 +1287,7 @@ class DocumentIndexer:
         body = node.child_by_field_name("body")
         var_seen = False
         for child in node.children:
-            if child is body:
+            if body is not None and child.id == body.id:  # Node wrappers aren't identical
                 continue
             if child.type == "identifier" and not var_seen:
                 var_seen = True
@@ -1088,8 +1384,10 @@ def build_index(
             ``metadata.tool_info.arguments`` (e.g. a tarball digest).
 
     Besides provenance, the stamps record the input size (``source_files``,
-    ``source_lines``, ``source_bytes``) and parse health (``parse_errors``,
-    ``parse_error_documents``).
+    ``source_lines``, ``source_bytes``), parse health (``parse_errors``,
+    ``parse_error_documents``) and runtime-effect counts
+    (``s3_dynamic_registrations``, ``s3_dynamic_unresolved``,
+    ``namespace_writes``).
 
     Raises:
         NotADirectoryError: if ``pkg_dir`` is not a directory.
@@ -1108,6 +1406,11 @@ def build_index(
     # some systems, and it dominated the batch timings before this.
     sources = {path: path.read_bytes() for path in files}
     top_level = collect_top_level_symbols(files, namespace, sources)
+    s3_registrations = collect_s3_registrations(files, sources)
+    for s3 in s3_registrations:
+        alias = top_level.get(s3.method)
+        if alias is not None and alias.kind == "value":
+            alias.kind = "function"  # print.foo <- impl; registerS3method(...)
 
     parser = Parser(R_LANGUAGE)
     index = scip.Index()
@@ -1123,6 +1426,7 @@ def build_index(
     all_external: dict[str, ExternalRef] = {}
     n_parse_errors = 0
     n_error_docs = 0
+    n_s3_registrations = n_s3_unresolved = n_namespace_writes = 0
 
     for path in files:
         rel = path.relative_to(pkg_dir).as_posix()
@@ -1134,8 +1438,11 @@ def build_index(
             n_error_docs += 1
             if diagnostics_out is not None:
                 diagnostics_out.extend(diagnostics)
-        di = DocumentIndexer(src, rel, package, top_level, namespace)
+        di = DocumentIndexer(src, rel, package, top_level, namespace, s3_registrations)
         di.index(tree.root_node)
+        n_s3_registrations += di.n_s3_registrations
+        n_s3_unresolved += di.n_s3_unresolved
+        n_namespace_writes += di.n_namespace_writes
         index.documents.append(di.document)
         all_external.update(di.external_refs)
         if positions_out is not None:
@@ -1148,6 +1455,9 @@ def build_index(
     stamps["source_bytes"] = str(sum(len(b) for b in sources.values()))
     stamps["parse_errors"] = str(n_parse_errors)
     stamps["parse_error_documents"] = str(n_error_docs)
+    stamps["s3_dynamic_registrations"] = str(n_s3_registrations)
+    stamps["s3_dynamic_unresolved"] = str(n_s3_unresolved)
+    stamps["namespace_writes"] = str(n_namespace_writes)
     index.metadata.tool_info.arguments.extend(f"{k}={v}" for k, v in stamps.items())
 
     for _symbol, ref in sorted(all_external.items()):
