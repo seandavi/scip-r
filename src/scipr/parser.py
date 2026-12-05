@@ -402,12 +402,18 @@ def _assignment_parts(src: bytes, node: Node) -> Assignment | None:
     return Assignment(target=target, name=name, value=value)
 
 
-def _call_name(src: bytes, node: Node) -> str | None:
-    """Callee name of a ``call`` node when it is ``f(...)`` or ``pkg::f(...)``,
-    also parenthesized (``(f)(...)``, a trick to hide calls from R CMD check)."""
+def _callee(node: Node) -> Node | None:
+    """Function node of a ``call``, unwrapping parentheses: ``(f)(...)`` calls
+    ``f`` (a trick packages use to hide calls from R CMD check)."""
     fn = node.child_by_field_name("function")
     while fn is not None and fn.type == "parenthesized_expression":
         fn = fn.child_by_field_name("body")
+    return fn
+
+
+def _call_name(src: bytes, node: Node) -> str | None:
+    """Callee name of a ``call`` node when it is ``f(...)`` or ``pkg::f(...)``."""
+    fn = _callee(node)
     if fn is None:
         return None
     if fn.type == "identifier":
@@ -459,11 +465,16 @@ def _call_args(src: bytes, node: Node) -> list[tuple[str | None, Node]]:
 
 
 def _match_args(src: bytes, node: Node, formals: tuple[str, ...]) -> dict[str, Node]:
-    """R argument matching for a call against ``formals``: exact names
-    first, then positional arguments fill the remaining formals in order.
-    Partial name matching is not done."""
+    """R argument matching for a call against ``formals``: exact names, then
+    unique partial names, then positional arguments fill the remaining
+    formals in order. Empty arguments (``f(a, , b)``) are not seen."""
     args = _call_args(src, node)
     out = {n: v for n, v in args if n in formals}
+    for n, v in args:
+        if n is not None and n not in formals:
+            hits = [f for f in formals if f.startswith(n) and f not in out]
+            if len(hits) == 1:
+                out[hits[0]] = v
     free = iter(f for f in formals if f not in out)
     for n, v in args:
         if n is None:
@@ -952,7 +963,7 @@ class DocumentIndexer:
         there is one, else an external (guessed-base when ``package`` is
         ``None``)."""
         sym = self.top_level.get(generic)
-        if sym is not None and sym.is_function:
+        if sym is not None and sym.is_function and package in (None, self.package.name):
             return self.top_level_symbol_string(sym)
         ref = ExternalRef(
             package or GUESSED_PACKAGE,
@@ -976,7 +987,12 @@ class DocumentIndexer:
         """Point the generic string at its symbol and put a diagnostic on the
         registering call's occurrence (``first``, emitted by ``_walk_call``)."""
         occs = self.document.occurrences
+        fn = _callee(node)
+        if fn is not None and fn.type == "namespace_operator":
+            fn = fn.child_by_field_name("rhs")
         callee = occs[first] if len(occs) > first else None
+        if callee is None or fn is None or list(callee.range) != list(_node_range(fn)):
+            callee = None  # defensive: _walk_call emits the callee first
         if reg.resolved:
             assert reg.generic is not None and reg.generic_node is not None
             self.n_s3_registrations += 1
@@ -1188,7 +1204,7 @@ class DocumentIndexer:
             if definer is not None:
                 self._walk_definer(node, definer, scope)
                 return
-        fn = node.child_by_field_name("function")
+        fn = _callee(node)
         args = node.child_by_field_name("arguments")
         if fn is not None:
             if fn.type == "identifier":
@@ -1205,7 +1221,7 @@ class DocumentIndexer:
         sym = self.top_level.get(key)
         if sym is not None:
             self.emit_top_level_definition(sym, definer.name_node)
-        fn = node.child_by_field_name("function")
+        fn = _callee(node)
         if fn is not None:
             if fn.type == "identifier":
                 self.handle_name_use(fn, scope, is_call=True)
@@ -1391,6 +1407,10 @@ def build_index(
     sources = {path: path.read_bytes() for path in files}
     top_level = collect_top_level_symbols(files, namespace, sources)
     s3_registrations = collect_s3_registrations(files, sources)
+    for s3 in s3_registrations:
+        alias = top_level.get(s3.method)
+        if alias is not None and alias.kind == "value":
+            alias.kind = "function"  # print.foo <- impl; registerS3method(...)
 
     parser = Parser(R_LANGUAGE)
     index = scip.Index()

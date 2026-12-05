@@ -1007,3 +1007,38 @@ def test_for_body_is_walked_once(make_package: MakePackage) -> None:
     root = make_package({"R/a.R": "f <- function(xs) {\n  for (x in xs) g(x)\n}\n"})
     occ = occurrences(build_index(root), "R/a.R")
     assert [r for r, _, _ in occ].count([1, 16, 17]) == 1
+
+
+def test_runtime_s3_registration_review_cases(make_package: MakePackage) -> None:
+    root = make_package(
+        {
+            "R/a.R": (
+                "filter <- function(x) x\n"
+                "filter.foo <- function(x, ...) x\n"
+                "print.bar <- function(x, ...) x\n"
+                "impl <- function(x, ...) x\n"
+                "format.baz <- impl\n"
+                ".onLoad <- function(...) {\n"
+                '  vctrs::s3_register("dplyr::filter", "foo")\n'  # explicit pkg beats local
+                '  (registerS3method)(gen = "print", "bar", print.bar)\n'  # partial + parens
+                '  registerS3method("format", "baz", format.baz)\n'  # alias promoted
+                "}\n"
+            )
+        }
+    )
+    idx = build_index(root)
+    rels = {
+        s.symbol.split(" ")[-1]: [r.symbol for r in s.relationships if r.is_implementation]
+        for s in idx.documents[0].symbols
+    }
+    assert rels["filter.foo()."] == ["scip-r . dplyr . filter()."]
+    assert rels["print.bar()."] == ["scip-r . base . print()."]
+    assert rels["format.baz()."] == ["scip-r . base . format()."]
+    # every registration's diagnostic sits on the registering call's name
+    occ = idx.documents[0].occurrences
+    flagged = [(list(o.range), o.symbol.split(" ")[-1]) for o in occ if o.diagnostics]
+    assert flagged == [
+        ([6, 9, 20], "s3_register()."),
+        ([7, 3, 19], "registerS3method()."),
+        ([8, 2, 18], "registerS3method()."),
+    ]
