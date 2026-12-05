@@ -152,6 +152,7 @@ class S3Method:
     cls: str
     method: str
     generic_package: str | None = None  # from ``S3method(pkg::generic, class)``
+    dynamic: bool = False  # registered at runtime (``registerS3method`` etc.), not NAMESPACE
 
 
 @dataclass

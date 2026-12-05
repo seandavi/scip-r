@@ -88,7 +88,10 @@ tables they describe. See [parquet-schema.md](parquet-schema.md).
    and attributed to the package that owns it, with `packageVersion()`.
    Names scip-r guessed at top level (outside any function) are passed in
    with `--names` and resolved the same way.
-3. S3 registrations come from the namespace's `S3methods` table, S4
+3. S3 registrations come from the namespace's `S3methods` table. That
+   table only lists NAMESPACE `S3method()` entries; methods registered at
+   runtime (`registerS3method()`, `s3_register()`) are linked by the
+   static pass instead. S4
    methods from the `.__T__generic:package` method tables, S4/reference
    classes from `methods::getClasses()`, R6 classes from
    `R6ClassGenerator` objects.
