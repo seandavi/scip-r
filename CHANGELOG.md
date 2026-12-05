@@ -6,6 +6,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Show literal library and require calls as context for loose-file R symbol guesses (#26).
+
 ## [0.3.0] - 2026-12-05
 
 ### Added
