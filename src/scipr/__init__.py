@@ -13,7 +13,7 @@ Public API::
 
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from .inspect import IndexSummary, load_index, summarize, write_index
 from .parser import build_index
