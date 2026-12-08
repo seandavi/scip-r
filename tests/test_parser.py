@@ -1042,3 +1042,30 @@ def test_runtime_s3_registration_review_cases(make_package: MakePackage) -> None
         ([7, 3, 19], "registerS3method()."),
         ([8, 2, 18], "registerS3method()."),
     ]
+
+
+
+def test_loose_script_lists_possible_package_sources(make_package):
+    root = make_package(
+        {
+            "script.R": (
+                'library(dplyr)\n'
+                'require("tidyr")\n'
+                'requireNamespace(package = "ggplot2")\n'
+                'library(variable, character.only = TRUE)\n'
+                'filter(x)\n'
+            ),
+            "other.R": "filter(y)\n",
+        },
+        description=False,
+    )
+
+    index = build_index(root)
+    docs = {document.relative_path: document for document in index.documents}
+    script_call = next(o for o in docs["script.R"].occurrences if o.symbol.endswith("filter()."))
+    other_call = next(o for o in docs["other.R"].occurrences if o.symbol.endswith("filter()."))
+
+    assert script_call.symbol == other_call.symbol
+    assert "dplyr, ggplot2, tidyr" in script_call.override_documentation[0]
+    assert "variable" not in script_call.override_documentation[0]
+    assert not other_call.override_documentation
