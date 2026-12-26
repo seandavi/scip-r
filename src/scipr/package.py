@@ -166,9 +166,17 @@ class NamespaceInfo:
     s3methods: list[S3Method] = field(default_factory=list)
 
     def is_exported(self, name: str) -> bool:
+        name = _unquote_name(name)
         if name in self.exports:
             return True
         return any(_r_regex_match(pat, name) for pat in self.export_patterns)
+
+
+def _unquote_name(name: str) -> str:
+    """``name`` without the backticks R accepts around any name."""
+    if len(name) > 2 and name[0] == name[-1] == "`":
+        return name[1:-1]
+    return name
 
 
 def _r_regex_match(pattern: str, name: str) -> bool:
@@ -222,7 +230,7 @@ def parse_namespace(src: bytes) -> NamespaceInfo:
         directive = src[fn.start_byte : fn.end_byte].decode()
         args = _arg_values(src, stmt)
         positional = [v for n, v in args if n is None]
-        names = [n for n in (_name_of(src, v) for v in positional) if n is not None]
+        names = [_unquote_name(n) for n in (_name_of(src, v) for v in positional) if n is not None]
         if directive == "export":
             ns.exports.update(names)
         elif directive == "exportPattern":
