@@ -94,5 +94,5 @@ uvx --from grpcio-tools python -m grpc_tools.protoc \
 1. Update `CHANGELOG.md`: move *Unreleased* into a new version section.
 2. Bump `__version__` in `src/scipr/__init__.py`.
 3. Commit, tag `vX.Y.Z`, push the tag. The release workflow builds the
-   sdist and wheel, attaches them to a GitHub Release, and publishes to
-   PyPI via trusted publishing if the `pypi` environment is configured.
+   sdist and wheel and attaches them to a GitHub Release. Publishing to
+   PyPI is disabled until #36 is resolved.
