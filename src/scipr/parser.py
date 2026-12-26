@@ -327,6 +327,7 @@ class TopLevelSymbol:
     range: Range
     disambiguator: str | None = None  # S4 method signature classes, joined by ","
     owner: str | None = None  # class name for member_* kinds
+    private: bool = False  # member_* kinds: in an R6 ``private`` list
     generator: str | None = None  # class kind: variable holding an R6/RC generator
     contains: tuple[str, ...] = ()  # class kind: superclasses (S4 contains / R6 inherit)
     exported: bool | None = None  # None when the package has no NAMESPACE
@@ -737,6 +738,7 @@ class Member:
     value: Node
     is_function: bool
     argument: Node  # the ``name = value`` argument node (enclosing range)
+    section: str
 
 
 @dataclass(frozen=True)
@@ -784,6 +786,7 @@ def _members_of(src: bytes, section_value: Node, section: str) -> list[Member]:
                 value=value,
                 is_function=value.type == "function_definition",
                 argument=a,
+                section=section,
             )
         )
     return out
@@ -929,6 +932,7 @@ def collect_top_level_symbols(
                         file=path,
                         range=_node_range(m.name_node),
                         owner=definer.name,
+                        private=m.section == "private",
                         formals=_formals(src, m.value) if m.is_function else None,
                     )
             if not chain:
@@ -977,7 +981,7 @@ def _mark_exports(symbols: dict[str, TopLevelSymbol], ns: NamespaceInfo) -> None
     for sym in symbols.values():
         if sym.kind in ("member_function", "member_field"):
             owner = symbols.get(_symbol_key("class", sym.owner or ""))
-            sym.exported = owner.exported if owner is not None else False
+            sym.exported = bool(owner and owner.exported) and not sym.private
 
 
 # ---- pass 2 ---------------------------------------------------------------------------
