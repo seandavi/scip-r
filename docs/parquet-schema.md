@@ -189,6 +189,52 @@ where scope = 'symbol' and (old_exported or new_exported)
   and change in ('removed', 'unexported', 'signature_changed');
 ```
 
+## `scip-r label`
+
+`scip-r label DIFF --format parquet|json` writes the diff table with two
+more columns:
+
+| column | type | meaning |
+| --- | --- | --- |
+| `label` | string | `breaking`, `possibly_breaking`, `additive`, `cosmetic` or `internal`; null for dependency rows and for signatures that are unknown or cannot be parsed |
+| `label_reason` | string | what the label rests on, findings joined by `; ` |
+
+A symbol is part of the API when it is exported: on the old side for a
+removal, the new side for an addition, and both sides for a signature
+change. Otherwise its rows are `internal`. For API symbols:
+
+| change | label |
+| --- | --- |
+| `removed`, `unexported` | `breaking` |
+| `added`, `exported` | `additive` |
+| `signature_changed` | the most severe of the findings below |
+
+| signature finding | label |
+| --- | --- |
+| argument removed | `breaking`; `possibly_breaking` when the new signature has `...` to take it |
+| argument added without a default | `breaking` |
+| argument added with a default, after every argument a positional call can reach | `additive` |
+| argument added with a default, before one of those (`...` included) | `possibly_breaking` |
+| argument added whose name and an existing argument's are prefixes of each other | `possibly_breaking` |
+| argument moved into or out of positional reach, or reachable arguments reordered | `possibly_breaking` |
+| default removed / changed / added | `breaking` / `possibly_breaking` / `additive` |
+| none of the above (spacing, quote style, comments, order of name-only arguments) | `cosmetic` |
+
+The rules follow R's argument matching. A positional call reaches every
+argument up to and including `...`, except `value` of a replacement
+function (`f<-`), which R always passes by name. Arguments after `...`
+match by exact name only; those before it also match abbreviations, so a
+new `adjust` can capture calls that wrote `adjust=` for `adjust.method`.
+Defaults are compared as tokens, ignoring spacing and quote style, so
+`10` and `1e1` count as different.
+
+```sql
+-- what a release breaks, and why
+select descriptor, label, label_reason
+from read_parquet('diff.labels.parquet')
+where label in ('breaking', 'possibly_breaking');
+```
+
 ## Hive layout for many packages
 
 `scip-r export --format parquet --hive` (or `scip-r batch --export parquet

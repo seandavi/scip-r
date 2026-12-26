@@ -132,6 +132,7 @@ scip-r stats index.scip                          # what did we find?
 scip-r print index.scip --no-locals              # readable dump
 scip-r export index.scip --format duckdb         # then query it with SQL
 scip-r diff old.scip new.scip                    # what changed between two versions
+scip-r label diff.json                           # ...and what each change means for callers
 scip-r resolve index.scip --pkg path/to/pkg      # optional: ask a real R session
 scip-r batch pkgs/ -o out --jobs 8 --export parquet --hive   # many packages at once
 ```
@@ -315,6 +316,26 @@ removal and an addition. Dependencies the static pass could only guess
 are marked `guessed`; diff two static or two resolved indexes, not one of
 each. The columns are in
 [docs/parquet-schema.md](docs/parquet-schema.md#scip-r-diff).
+
+### `scip-r label`: what each change means for callers
+
+```bash
+scip-r diff pkg-1.0.scip pkg-2.0.scip -f json -o diff.json
+scip-r label diff.json                 # markdown summary on stdout
+scip-r label diff.json -f parquet      # the diff table plus label and label_reason
+```
+
+`label` reads a diff table (JSON or Parquet) and labels each change to a
+symbol `breaking`, `possibly_breaking`, `additive`, `cosmetic` or
+`internal` (not exported), with the reason, for example `argument fc
+removed; default of lfc changed from NULL to 0`. Signatures are compared
+argument by argument, following R's argument matching: a new argument
+with a default is additive at the end and possibly breaking when it lands
+before an argument positional calls can reach; a changed default is
+possibly breaking; a removed argument is breaking unless `...` can take
+it. Dependency rows are not labelled. The labels describe the change;
+what to do about it is up to the reader. The rules are in
+[docs/parquet-schema.md](docs/parquet-schema.md#scip-r-label).
 
 ### Python API
 

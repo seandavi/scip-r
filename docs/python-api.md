@@ -129,6 +129,18 @@ different packages. The row columns are listed in
 [parquet-schema.md](parquet-schema.md#scip-r-diff); `diff_to_arrow` and
 `diff_schema` give the Arrow form.
 
+```python
+from scipr.labels import label_rows, read_diff, render_markdown, write_labels_parquet
+
+rows = label_rows(diff.rows)  # or label_rows(read_diff("diff.json"))
+print(render_markdown(rows))
+write_labels_parquet(rows, "pkg.labels.parquet")  # needs scip-r[export]
+```
+
+`label_rows` adds `label` and `label_reason` to each row and raises
+`ValueError` for rows that are not from a diff table; the rules are in
+[parquet-schema.md](parquet-schema.md#scip-r-label).
+
 ## Resolve with R
 
 ```python
@@ -179,6 +191,7 @@ isolated per package.
 
 The package is pre-1.0. Names exported from `scipr/__init__.py`
 (`build_index`, `load_index`, `write_index`, `summarize`, `parse_symbol`,
-`IndexSummary`, `ParsedSymbol`) and the `scipr.export`, `scipr.resolve` and
-`scipr.diff` functions above are the intended public surface; anything else may change
-without notice. Changes are listed in [CHANGELOG.md](../CHANGELOG.md).
+`IndexSummary`, `ParsedSymbol`) and the `scipr.export`, `scipr.resolve`,
+`scipr.diff` and `scipr.labels` functions above are the intended public
+surface; anything else may change without notice. Changes are listed in
+[CHANGELOG.md](../CHANGELOG.md).

@@ -1,40 +1,18 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from scipr import build_index, write_index
 from scipr import scip_pb2 as scip
+from scipr import write_index
 from scipr.cli import app
 from scipr.diff import diff_indexes, render_markdown
+from tests.conftest import BuildVersion
 
 runner = CliRunner()
-
-BuildVersion = Callable[..., scip.Index]
-
-
-@pytest.fixture
-def build_version(tmp_path: Path) -> BuildVersion:
-    """Index one version of a package: ``build_version("1.0", {"R/a.R": ...})``.
-
-    Unlike ``make_package``, each version gets its own directory.
-    """
-
-    def _build(version: str, files: dict[str, str], *, name: str = "pkg") -> scip.Index:
-        root = tmp_path / f"{name}-{version}"
-        root.mkdir()
-        (root / "DESCRIPTION").write_text(f"Package: {name}\nVersion: {version}\n")
-        for rel, text in files.items():
-            path = root / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        return build_index(root)
-
-    return _build
 
 
 def changes(old: scip.Index, new: scip.Index) -> set[tuple[str, str, str]]:

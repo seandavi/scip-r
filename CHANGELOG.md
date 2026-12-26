@@ -24,6 +24,12 @@ uses [Semantic Versioning](https://semver.org/).
   on their descriptor; a null signature counts as unknown, not changed.
   Output as a markdown summary (default), JSON, or Parquet with the same
   index columns as the export tables. Python API in `scipr.diff`.
+- `scip-r label DIFF` (#28): reads a diff table and labels each change to
+  a symbol `breaking`, `possibly_breaking`, `additive`, `cosmetic` or
+  `internal`, with the reason. Signatures are compared argument by
+  argument, so an argument with a default added at the end is additive
+  and one inserted before an existing positional argument is possibly
+  breaking. Python API in `scipr.labels`.
 
 ## [0.3.0] - 2026-12-05
 
