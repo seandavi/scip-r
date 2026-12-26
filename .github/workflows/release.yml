@@ -38,10 +38,11 @@ jobs:
           generate_release_notes: true
 
   pypi:
-    # Runs only once a `pypi` environment exists in the repository settings
-    # with trusted publishing configured at https://pypi.org/manage/account/publishing/.
-    # Note: installing from PyPI still requires tree-sitter-r, which is not on
-    # PyPI; see README "Install".
+    # Disabled until #36: scip-r can't be installed from PyPI while
+    # tree-sitter-r is not on PyPI. To enable, register a trusted publisher at
+    # https://pypi.org/manage/account/publishing/ (workflow release.yml,
+    # environment pypi) and remove the `if`.
+    if: false
     needs: build
     runs-on: ubuntu-latest
     environment: pypi
