@@ -151,6 +151,20 @@ scip-r batch pkgs/ -o out --jobs 8 --export parquet --hive   # many packages at 
   recorded as calls into a synthetic `base` package. This is a **guess**,
   not a semantic fact (see Limitations), and is labeled as such in the
   emitted documentation string on that symbol.
+- Runtime S3 registration: `registerS3method()`, `.S3method()`, and the
+  vendored `s3_register()` / `register_s3_method()` helpers that packages
+  use to register methods on `Suggests`-only generics. Literal arguments
+  link the method to its generic just like a NAMESPACE `S3method` entry.
+  Every call site gets a diagnostic (`s3-dynamic-registration`, or
+  `s3-dynamic-registration-unresolved` when the generic or class is not a
+  literal, for example in a loop).
+- Writes into a namespace: `assign("f", ..., envir = asNamespace("pkg"))`
+  (or `getNamespace()` / `baseenv()`), `assignInNamespace()` and
+  `unlockBinding()` with a literal name become `WriteAccess` occurrences
+  on the target symbol. Writes into another package's namespace, such as
+  patching base, also carry a `namespace-write` warning diagnostic.
+- Per-index counts of both are stamped into `tool_info.arguments`
+  (`s3_dynamic_registrations`, `s3_dynamic_unresolved`, `namespace_writes`).
 
 ## What it does not do
 
