@@ -96,7 +96,8 @@ def index_columns(index: scip.Index) -> Row:
     }
 
 
-def _symbol_columns(symbol: str) -> Row:
+def symbol_columns(symbol: str) -> Row:
+    """The parsed symbol columns shared by every table that carries a symbol."""
     p = parse_symbol(symbol)
     return {
         "is_local": p.is_local,
@@ -124,7 +125,7 @@ def _symbol_info_row(info: scip.SymbolInformation, relative_path: str | None) ->
         "documentation": list(info.documentation),
         "signature": signature_of(info).text or None,
         "enclosing_symbol": info.enclosing_symbol or None,
-        **_symbol_columns(info.symbol),
+        **symbol_columns(info.symbol),
     }
 
 
@@ -194,7 +195,7 @@ def _occurrence_row(occ: scip.Occurrence, relative_path: str, caller: str | None
         "syntax_kind": scip.SyntaxKind.Name(occ.syntax_kind),
         "caller": caller,
         "internal_access": any(":::" in d for d in occ.override_documentation),
-        **_symbol_columns(occ.symbol),
+        **symbol_columns(occ.symbol),
     }
 
 
@@ -243,14 +244,9 @@ def index_to_rows(index: scip.Index) -> dict[str, list[Row]]:
     return rows
 
 
-def _arrow_schemas() -> dict[str, Any]:
-    try:
-        import pyarrow as pa
-    except ImportError as e:  # pragma: no cover - exercised via MissingExtraError test
-        raise MissingExtraError("pyarrow") from e
-
-    common = [(c, pa.string()) for c in INDEX_COLUMNS]
-    sym_cols = [
+def symbol_fields(pa: Any) -> list[tuple[str, Any]]:
+    """Arrow fields for :func:`symbol_columns`, given the ``pyarrow`` module."""
+    return [
         ("is_local", pa.bool_()),
         ("scheme", pa.string()),
         ("manager", pa.string()),
@@ -265,6 +261,16 @@ def _arrow_schemas() -> dict[str, Any]:
         ("is_member", pa.bool_()),
         ("is_class", pa.bool_()),
     ]
+
+
+def _arrow_schemas() -> dict[str, Any]:
+    try:
+        import pyarrow as pa
+    except ImportError as e:  # pragma: no cover - exercised via MissingExtraError test
+        raise MissingExtraError("pyarrow") from e
+
+    common = [(c, pa.string()) for c in INDEX_COLUMNS]
+    sym_cols = symbol_fields(pa)
     info_cols = [
         ("relative_path", pa.string()),
         ("symbol", pa.string()),

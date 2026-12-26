@@ -44,7 +44,9 @@ uv run scip-r index tests/fixtures/testpkg -o /tmp/index.scip --stats
 | `src/scipr/symbols.py` | the `scip-r cran <pkg> <version> <descriptor>` symbol convention |
 | `src/scipr/inspect.py` | load / summarise / pretty-print an index (no optional deps) |
 | `src/scipr/export.py` | flatten to rows; Parquet and DuckDB writers behind the `export` extra |
-| `src/scipr/cli.py` | typer app: `index`, `stats`, `print`, `export` |
+| `src/scipr/diff.py` | compare two indexes of one package (`scip-r diff`) |
+| `src/scipr/labels.py` | label each change of a diff table (`scip-r label`) |
+| `src/scipr/cli.py` | typer app: `index`, `stats`, `print`, `export`, `diff`, `label` |
 | `src/scipr/scip_pb2.py` | **generated** from `proto/scip.proto`; do not hand-edit |
 | `src/scipr/resolve.py`, `src/scipr/r/resolve.R` | optional second pass with a real R session (`scip-r resolve`); see `docs/resolve.md` |
 | `actions/resolve/` | composite GitHub Action running both passes |

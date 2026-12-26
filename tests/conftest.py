@@ -63,6 +63,29 @@ def make_package(tmp_path: Path) -> MakePackage:
     return _make
 
 
+BuildVersion = Callable[..., scip.Index]
+
+
+@pytest.fixture
+def build_version(tmp_path: Path) -> BuildVersion:
+    """Index one version of a package: ``build_version("1.0", {"R/a.R": ...})``.
+
+    Unlike ``make_package``, each version gets its own directory.
+    """
+
+    def _build(version: str, files: dict[str, str], *, name: str = "pkg") -> scip.Index:
+        root = tmp_path / f"{name}-{version}"
+        root.mkdir()
+        (root / "DESCRIPTION").write_text(f"Package: {name}\nVersion: {version}\n")
+        for rel, text in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return build_index(root)
+
+    return _build
+
+
 def occurrences(index: scip.Index, relative_path: str) -> list[tuple[list[int], str, int]]:
     """``[(range, symbol, roles)]`` for one document, in emission order."""
     for doc in index.documents:
