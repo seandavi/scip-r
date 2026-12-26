@@ -18,6 +18,13 @@ uses [Semantic Versioning](https://semver.org/).
   `external_symbols` tables. `documentation[0]` keeps its first-line
   meaning. Rationale: [ADR 0002](docs/adr/0002-static-function-signatures.md).
 
+### Fixed
+
+- Names written in backticks now match NAMESPACE: `` `%||%` <- function``
+  is flagged exported by `export("%||%")`, and `` export(`f<-`) ``,
+  `` exportMethods(`[`) `` and `` importFrom(pkg, `f`) `` match quoted or
+  backticked definitions alike.
+
 ## [0.3.0] - 2026-12-05
 
 ### Added

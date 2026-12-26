@@ -96,6 +96,16 @@ if (FALSE) export(no)
     assert ns.is_exported("f") and ns.is_exported("hello") and not ns.is_exported("zzz")
 
 
+def test_parse_namespace_strips_backticks() -> None:
+    ns = parse_namespace(
+        b'export(`%||%`)\nexportMethods(`[`, "length")\nimportFrom(rlang, `abort`)\n'
+    )
+    assert ns.exports == {"%||%"}
+    assert ns.export_methods == {"[", "length"}
+    assert ns.imports == {"abort": "rlang"}
+    assert ns.is_exported("`%||%`")
+
+
 def test_is_exported_bad_pattern_is_ignored() -> None:
     ns = NamespaceInfo(export_patterns=["("])
     assert not ns.is_exported("x")

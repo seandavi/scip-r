@@ -619,6 +619,32 @@ def test_export_pattern(make_package: MakePackage) -> None:
     assert EXPORTED_DOC not in docs["scip-r cran pkg 1.0.0 .hidden()."]
 
 
+def test_backticked_names_match_namespace_exports(make_package: MakePackage) -> None:
+    root = make_package(
+        {
+            "R/a.R": (
+                "`%||%` <- function(x, y) if (is.null(x)) y else x\n"
+                '"%&&%" <- function(x, y) x && y\n'
+                "`f<-` <- function(x, value) x\n"
+                "`%:%` <- function(a, b) a\n"
+                "`hidden<-` <- function(x, value) x\n"
+                'setClass("Box", representation(x = "numeric"))\n'
+                'setMethod("[", "Box", function(x, i, ...) x@x[i])\n'
+            )
+        }
+    )
+    (root / "NAMESPACE").write_text(
+        'export("%||%")\nexport(`%&&%`)\nexport("f<-")\nexportPattern("^%:")\nexportMethods(`[`)\n'
+    )
+    idx = build_index(root)
+    exported = {
+        s.symbol.rsplit(" ", 1)[1]
+        for s in idx.documents[0].symbols
+        if EXPORTED_DOC in s.documentation
+    }
+    assert exported == {"`%||%`().", "%&&%().", "`f<-`().", "`%:%`().", "[(Box)."}
+
+
 def test_no_namespace_means_no_export_marks(make_package: MakePackage) -> None:
     root = make_package({"R/a.R": "f <- function() 1\n"})
     idx = build_index(root)
