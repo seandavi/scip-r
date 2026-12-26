@@ -35,8 +35,9 @@ Bioconductor:
 - **"Which version of `dplyr` was this built against?"** With R
   available, `scip-r resolve` records the exact installed versions and
   the R environment alongside the index.
-- **"What changed?"** Index two versions of a package and diff the
-  symbol tables to see added, removed and renamed functions.
+- **"What changed?"** Index two versions of a package and `scip-r diff`
+  them: symbols added and removed, export and signature changes, and
+  changes in what the package uses from other packages.
 
 It is the right tool when you need *approximate answers across many
 packages cheaply*. It is the wrong tool when you need *exactly* which
@@ -130,6 +131,7 @@ scip-r index pkg_1.0.tar.gz -o index.scip        # a CRAN/Bioconductor tarball w
 scip-r stats index.scip                          # what did we find?
 scip-r print index.scip --no-locals              # readable dump
 scip-r export index.scip --format duckdb         # then query it with SQL
+scip-r diff old.scip new.scip                    # what changed between two versions
 scip-r resolve index.scip --pkg path/to/pkg      # optional: ask a real R session
 scip-r batch pkgs/ -o out --jobs 8 --export parquet --hive   # many packages at once
 ```
@@ -294,6 +296,25 @@ where caller is not null and not is_definition group by all;
 ```
 
 Every column is documented in [docs/parquet-schema.md](docs/parquet-schema.md).
+
+### `scip-r diff`: what changed between two versions
+
+```bash
+scip-r diff pkg-1.0.scip pkg-2.0.scip                    # markdown summary on stdout
+scip-r diff pkg-1.0.scip pkg-2.0.scip -f json -o d.json  # the rows as JSON
+scip-r diff pkg-1.0.scip pkg-2.0.scip -f parquet         # needs the export extra
+```
+
+Symbols are matched on their descriptor, so `f().` in 1.0 and 2.0 are
+the same function. Each row is one change: a symbol `added`, `removed`,
+`exported`, `unexported` or `signature_changed`, or a reference to
+another package's symbol `added`, `removed` or `version_changed`
+(versions are only known after `scip-r resolve`). A signature the static
+pass could not read is unknown, not changed. A rename shows up as a
+removal and an addition. Dependencies the static pass could only guess
+are marked `guessed`; diff two static or two resolved indexes, not one of
+each. The columns are in
+[docs/parquet-schema.md](docs/parquet-schema.md#scip-r-diff).
 
 ### Python API
 

@@ -17,6 +17,13 @@ uses [Semantic Versioning](https://semver.org/).
   Exported as a new `signature` column in the `symbols` and
   `external_symbols` tables. `documentation[0]` keeps its first-line
   meaning. Rationale: [ADR 0002](docs/adr/0002-static-function-signatures.md).
+- `scip-r diff OLD NEW` (#28): compares two indexes of one package and
+  reports, one row per change, symbols added, removed, exported or
+  unexported, signature changes, and references to other packages'
+  symbols added, removed or with a changed version. Symbols are matched
+  on their descriptor; a null signature counts as unknown, not changed.
+  Output as a markdown summary (default), JSON, or Parquet with the same
+  index columns as the export tables. Python API in `scipr.diff`.
 
 ## [0.3.0] - 2026-12-05
 

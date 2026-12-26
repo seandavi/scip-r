@@ -146,6 +146,49 @@ For ecosystem-scale runs, load these records into a `runs` table keyed by
 `run_id` and join to any table on `resolve_run_id` to slice results by R
 version, Bioconductor release or platform.
 
+## `scip-r diff`
+
+`scip-r diff OLD NEW --format parquet|json` writes one table, one row per
+change between two indexes of the same package. Symbols are matched on
+`descriptor`, because the symbol string embeds the package version.
+
+| column | type | meaning |
+| --- | --- | --- |
+| index columns | | of the **new** index, so a diff partitions with the release it describes |
+| `old_index_version` | string | `index_version` of the old index |
+| `old_resolve_run_id` | string | `resolve_run_id` of the old index |
+| `scope` | string | `symbol` (defined in the package) or `dependency` (another package's symbol it references) |
+| `change` | string | `added`, `removed`, `exported`, `unexported`, `signature_changed` (symbol scope); `added`, `removed`, `version_changed` (dependency scope) |
+| `relative_path` | string | defining document on the new side, or the old side for removals; null for dependencies |
+| `old_symbol`, `new_symbol` | string | the raw symbol on each side; null where absent |
+| `old_signature`, `new_signature` | string | `signature` on each side (symbol scope) |
+| `old_exported`, `new_exported` | bool | `exported` on each side (symbol scope) |
+| `guessed` | bool | the package of a dependency is the static pass's guess (`base`), as in `external_symbols.guessed`; null for symbols |
+| parsed symbol columns | | of `new_symbol`, or `old_symbol` for removals |
+
+A signature that is null on either side is unknown, not changed, and
+yields no row. `f().` and `f.` are the same binding: when the indexer can
+no longer tell that `f` is a function (`f <- make_f()`), the signature
+becomes unknown rather than the symbol being removed. Backticks are
+ignored, so `` `%||%` `` and `"%||%"` name the same symbol. A symbol defined
+more than once is taken from its last definition in collation order.
+References from the package to itself (`pkg::f` inside `pkg`) are not
+dependencies.
+
+A dependency's `version_changed` needs a known version on both sides, so
+it only appears between resolved indexes. Compare indexes built the same
+way, both static or both resolved: `resolve` replaces guessed `base`
+references with their real package, so a static index against a resolved
+one shows each of them as removed and added.
+
+```sql
+-- exported API removed or reshaped between two releases
+select change, descriptor, old_signature, new_signature
+from read_parquet('new.diff.parquet')
+where scope = 'symbol' and (old_exported or new_exported)
+  and change in ('removed', 'unexported', 'signature_changed');
+```
+
 ## Hive layout for many packages
 
 `scip-r export --format parquet --hive` (or `scip-r batch --export parquet

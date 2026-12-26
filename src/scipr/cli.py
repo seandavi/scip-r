@@ -6,6 +6,7 @@ Subcommands::
     scip-r stats INDEX [--json]
     scip-r print INDEX [--json] [--no-locals]
     scip-r export INDEX --format parquet|duckdb [-o PATH] [--overwrite]
+    scip-r diff OLD NEW [--format markdown|json|parquet] [-o PATH]
     scip-r resolve INDEX (--pkg DIR | --installed NAME) [-o OUT] [--meta FILE]
     scip-r batch SOURCES... [--manifest FILE] -o OUTDIR [--jobs N] [--resolve] [--export ...]
 """
@@ -65,6 +66,12 @@ def _err(msg: str) -> None:
 class ExportFormat(str, Enum):
     parquet = "parquet"
     duckdb = "duckdb"
+
+
+class DiffFormat(str, Enum):
+    markdown = "markdown"
+    json = "json"
+    parquet = "parquet"
 
 
 IndexArg = Annotated[
@@ -273,6 +280,73 @@ def export(
     except MissingExtraError as e:
         _err(str(e))
         raise typer.Exit(code=3) from e
+
+
+@app.command()
+def diff(
+    old_file: Annotated[
+        Path,
+        typer.Argument(
+            exists=True, dir_okay=False, readable=True, show_default=False, help="Older index."
+        ),
+    ],
+    new_file: Annotated[
+        Path,
+        typer.Argument(
+            exists=True, dir_okay=False, readable=True, show_default=False, help="Newer index."
+        ),
+    ],
+    fmt: Annotated[
+        DiffFormat, typer.Option("-f", "--format", help="Output format.")
+    ] = DiffFormat.markdown,
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "-o",
+            "--output",
+            show_default=False,
+            help=(
+                "Where to write. markdown and json default to stdout; parquet defaults "
+                "to <new index stem>.diff.parquet."
+            ),
+        ),
+    ] = None,
+) -> None:
+    """Compare two indexes of one package: symbols added, removed, exported or
+    unexported, signature changes, and changes in what it references elsewhere.
+
+    The parquet format requires the optional export extra.
+    """
+    from .diff import diff_indexes, render_markdown, write_diff_parquet
+    from .export import MissingExtraError
+
+    old_index, new_index = load_index(old_file), load_index(new_file)
+    try:
+        result = diff_indexes(old_index, new_index)
+    except ValueError as e:
+        _err(str(e))
+        raise typer.Exit(code=2) from e
+
+    if fmt is DiffFormat.parquet:
+        path = output or new_file.with_name(f"{new_file.with_suffix('').name}.diff.parquet")
+        try:
+            write_diff_parquet(result, path)
+        except MissingExtraError as e:
+            _err(str(e))
+            raise typer.Exit(code=3) from e
+        typer.echo(f"diff: {len(result.rows)} rows -> {path}", err=True)
+        return
+
+    text = (
+        render_markdown(result)
+        if fmt is DiffFormat.markdown
+        else json.dumps(result.rows, indent=2) + "\n"
+    )
+    if output is None:
+        sys.stdout.write(text)
+    else:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(text, encoding="utf-8")
 
 
 @app.command()
