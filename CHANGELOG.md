@@ -18,6 +18,11 @@ uses [Semantic Versioning](https://semver.org/).
   `external_symbols` tables. `documentation[0]` keeps its first-line
   meaning. Rationale: [ADR 0002](docs/adr/0002-static-function-signatures.md).
 
+### Fixed
+
+- R6 members in `private = list(...)` are no longer flagged exported;
+  `public` and `active` members still follow their class.
+
 ## [0.3.0] - 2026-12-05
 
 ### Added

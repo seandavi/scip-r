@@ -704,6 +704,34 @@ def test_r6_private_and_active_and_inherit(make_package: MakePackage) -> None:
     assert not any("nothere" in s for s in occ)
 
 
+def test_r6_private_members_are_not_exported(make_package: MakePackage) -> None:
+    root = make_package(
+        {
+            "R/a.R": (
+                'Kid <- R6Class("Kid",\n'
+                "  public = list(go = function() private$bump()),\n"
+                "  private = list(secret = 1, bump = function() private$secret),\n"
+                "  active = list(twice = function() private$secret * 2)\n"
+                ")\n"
+            )
+        }
+    )
+    (root / "NAMESPACE").write_text("export(Kid)\n")
+    idx = build_index(root)
+    exported = {
+        s.symbol.rsplit(" ", 1)[1]: EXPORTED_DOC in s.documentation
+        for s in idx.documents[0].symbols
+    }
+    assert exported == {
+        "Kid#": True,
+        "Kid#go().": True,
+        "Kid#twice().": True,
+        "Kid#secret.": False,
+        "Kid#bump().": False,
+        "Kid.": True,
+    }
+
+
 def test_reference_class_methods(make_package: MakePackage) -> None:
     root = make_package(
         {
