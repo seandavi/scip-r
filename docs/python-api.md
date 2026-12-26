@@ -111,6 +111,24 @@ write_duckdb(index, "index.duckdb", overwrite=True)  # {name: row_count}
 A missing optional dependency raises `scipr.export.MissingExtraError`
 (a subclass of `ImportError`).
 
+## Compare two versions
+
+```python
+from scipr import load_index
+from scipr.diff import diff_indexes, render_markdown, write_diff_parquet
+
+diff = diff_indexes(load_index("pkg-1.0.scip"), load_index("pkg-2.0.scip"))
+diff.rows  # [row_dict, ...], one per change; no extras needed
+print(render_markdown(diff))
+write_diff_parquet(diff, "pkg.diff.parquet")  # needs scip-r[export]
+```
+
+`diff_indexes(old, new)` returns an `IndexDiff(package, old_version,
+new_version, rows)` and raises `ValueError` when the two indexes are of
+different packages. The row columns are listed in
+[parquet-schema.md](parquet-schema.md#scip-r-diff); `diff_to_arrow` and
+`diff_schema` give the Arrow form.
+
 ## Resolve with R
 
 ```python
@@ -161,6 +179,6 @@ isolated per package.
 
 The package is pre-1.0. Names exported from `scipr/__init__.py`
 (`build_index`, `load_index`, `write_index`, `summarize`, `parse_symbol`,
-`IndexSummary`, `ParsedSymbol`) and the `scipr.export` / `scipr.resolve`
-functions above are the intended public surface; anything else may change
+`IndexSummary`, `ParsedSymbol`) and the `scipr.export`, `scipr.resolve` and
+`scipr.diff` functions above are the intended public surface; anything else may change
 without notice. Changes are listed in [CHANGELOG.md](../CHANGELOG.md).
