@@ -1,0 +1,14 @@
+scip-r . R6 . R6Class().
+scip-r . base . `[[`().
+scip-r . base . `[`().
+scip-r . base . `names<-`().
+scip-r . base . invisible().
+scip-r . base . list().
+scip-r . base . print().
+scip-r . base . representation().
+scip-r . base . setClass().
+scip-r . base . setGeneric().
+scip-r . base . setMethod().
+scip-r . base . signature().
+scip-r . base . standardGeneric().
+scip-r . stats . `p.adjust`().

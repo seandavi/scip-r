@@ -54,6 +54,7 @@ uv run scip-r index tests/fixtures/testpkg -o /tmp/index.scip --stats
 | `examples/limma/` | reproducible call-graph example on a real package (networkx and igraph) |
 | `benchmarks/` | robustness sweep over a whole repository (`sweep.py`), results, tier-2/3 plans |
 | `tests/fixtures/testpkg` | tiny R package used by most tests, plus its golden index |
+| `tests/snapshots/` | **generated** `scip snapshot` output for `testpkg` and `oddnames`; do not hand-edit (`just snapshots`) |
 
 ## Adding a parser change
 
@@ -70,6 +71,15 @@ uv run scip-r index tests/fixtures/testpkg -o /tmp/index.scip --stats
 
    and explain the diff in the commit message (`uv run scip-r print` on the
    old and new file is a quick way to see it).
+
+   CI also compares `tests/snapshots/`, the output of the official
+   `scip snapshot` for both fixture packages: the source with every
+   occurrence marked below its line. If yours differs, run
+   `just snapshots` and review the diff. That needs [just](https://just.systems)
+   and, on your `PATH`, the
+   [scip release](https://github.com/scip-code/scip/releases) that
+   `.github/workflows/ci.yml` pins. Without them, open the PR anyway: the
+   failing CI step prints the diff.
 4. Note user-visible changes in `CHANGELOG.md` under *Unreleased*.
 
 ## Regenerating the protobuf bindings

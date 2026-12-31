@@ -94,6 +94,13 @@ jobs:
             grep -q 'for symbol local ' lint.txt || { cat lint.txt; echo "::error::scip lint did not run as expected"; exit 1; }
             if grep -v 'for symbol local ' lint.txt; then echo "::error::scip lint rejects the index of $pkg"; exit 1; fi
           done
+      - name: Snapshots match the indexes made above
+        run: |
+          for pkg in oddnames testpkg; do
+            # --strict=false: v0.10.0's strict mode fails on every index. The lint step checks the symbols.
+            ./scip snapshot --strict=false --comment-syntax '#' --project-root "tests/fixtures/$pkg" --from "$pkg.scip" --to "snapshots/$pkg"
+          done
+          diff -ru tests/snapshots snapshots || { echo "::error::tests/snapshots is out of date: run 'just snapshots' and commit the result"; exit 1; }
 
   resolve:
     name: R resolver (end to end)

@@ -1,0 +1,16 @@
+scip-r . R6 . R6Class().
+scip-r . base . c().
+scip-r . base . cat().
+scip-r . base . invisible().
+scip-r . base . length().
+scip-r . base . list().
+scip-r . base . mean().
+scip-r . base . print().
+scip-r . base . representation().
+scip-r . base . standardGeneric().
+scip-r . base . structure().
+scip-r . methods . setClass().
+scip-r . methods . setGeneric().
+scip-r . methods . setMethod().
+scip-r . stats . quantile().
+scip-r . stats . sd().
