@@ -641,18 +641,19 @@ def test_s4_method_implements_local_generic(testpkg_index: scip.Index) -> None:
     assert list(generic.relationships) == []
 
 
-def test_generic_calls_resolve_to_setgeneric_definition(make_package: MakePackage) -> None:
-    root = make_package(
-        {
-            "R/a.R": (
-                'setGeneric("area", function(x) standardGeneric("area"))\n'
-                "f <- function(s) area(s)\n"
-            )
-        }
-    )
-    idx = build_index(root)
-    occ = symbols_at(idx, "R/a.R")
-    assert occ["scip-r cran pkg 1.0.0 area()."] == [[0, 11, 17], [1, 17, 21]]
+@pytest.mark.parametrize(
+    ("generic", "definition"),
+    [
+        ('setGeneric("area", function(x) standardGeneric("area"))', [0, 11, 17]),
+        ('area <- S7::new_generic("area", "x")', [0, 0, 4]),
+    ],
+)
+def test_generic_calls_resolve_to_generic_definition(
+    make_package: MakePackage, generic: str, definition: list[int]
+) -> None:
+    root = make_package({"R/a.R": f"{generic}\nf <- function(s) area(s)\n"})
+    occ = symbols_at(build_index(root), "R/a.R")
+    assert occ["scip-r cran pkg 1.0.0 area()."] == [definition, [1, 17, 21]]
 
 
 def test_setmethod_signature_forms(make_package: MakePackage) -> None:
@@ -973,6 +974,59 @@ def test_wrapped_r6class_defines_class_and_members(make_package: MakePackage) ->
     assert exported == {"x#": True, "x#f().": True, "x#p.": False, "x.": True}
 
 
+@pytest.mark.parametrize(
+    "definer",
+    [
+        'new_class("point", properties = list(x = class_double, y = class_double))',
+        'S7::new_class(properties = list(x = class_double, y = class_double), name = "point")',
+    ],
+)
+def test_s7_class_and_properties_exported_via_variable(
+    make_package: MakePackage, definer: str
+) -> None:
+    root = make_package({"R/a.R": f"class_point <- {definer}\n"})
+    (root / "NAMESPACE").write_text("export(class_point)\n")
+    idx = build_index(root)
+    K = scip.SymbolInformation.Kind
+    infos = {
+        s.symbol.rsplit(" ", 1)[1]: (s.kind, EXPORTED_DOC in s.documentation)
+        for s in idx.documents[0].symbols
+    }
+    assert infos == {
+        "point#": (K.Class, True),
+        "point#x.": (K.Field, True),
+        "point#y.": (K.Field, True),
+        "class_point.": (K.Variable, True),
+    }
+
+
+def test_s7_parent_relationship(make_package: MakePackage) -> None:
+    root = make_package(
+        {
+            "R/a.R": (
+                'shape <- new_class("shape", parent = S7::S7_object)\n'
+                'blob <- new_class("blob", S7_object)\n'
+                'circle <- new_class("circle", shape)\n'
+                'square <- new_class(parent = shape, name = "square")\n'
+                'dot <- new_class(name = "dot", circle)\n'
+            )
+        }
+    )
+    idx = build_index(root)
+    rels = {
+        s.symbol.rsplit(" ", 1)[1]: [r.symbol for r in s.relationships]
+        for s in idx.documents[0].symbols
+        if s.symbol.endswith("#")
+    }
+    assert rels == {
+        "shape#": [],
+        "blob#": [],
+        "circle#": ["scip-r cran pkg 1.0.0 shape#"],
+        "square#": ["scip-r cran pkg 1.0.0 shape#"],
+        "dot#": ["scip-r cran pkg 1.0.0 circle#"],
+    }
+
+
 def test_reference_class_methods(make_package: MakePackage) -> None:
     root = make_package(
         {
@@ -1290,6 +1344,21 @@ def test_signature_setgeneric_use_as_default(make_package: MakePackage) -> None:
     src = 'setGeneric("nrows", useAsDefault = function(x, na.rm = FALSE) NROW(x))\n'
     sigs = _signatures(build_index(make_package({"R/a.R": src})))
     assert sigs["nrows()."] == "nrows(x, na.rm = FALSE)"
+
+
+def test_signature_s7_generic(make_package: MakePackage) -> None:
+    src = (
+        'area <- new_generic("area", "shape")\n'
+        'grow <- S7::new_generic("grow", c("x", "y"), function(x, y, scale = 1) S7_dispatch())\n'
+        'size <- suppressMessages(new_generic("size", "x"))\n'
+    )
+    idx = build_index(make_package({"R/a.R": src}))
+    assert {s.kind for s in idx.documents[0].symbols} == {scip.SymbolInformation.Kind.Function}
+    assert _signatures(idx) == {
+        "area().": "area(shape, ...)",
+        "grow().": "grow(x, y, scale = 1)",
+        "size().": "size(x, ...)",
+    }
 
 
 def test_signature_r6_and_reference_class_methods(make_package: MakePackage) -> None:

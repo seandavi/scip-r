@@ -383,7 +383,7 @@ the manager is `cran`, `bioconductor` or `r` (ships with R), and the
 descriptor is `name().` for functions,
 `` `generic,Class1,Class2-method`(). `` for S4 methods (R's own name for
 the method), `Name#` for classes, `Class#name().` / `Class#name.` for R6
-and reference-class members, and `name.` for other objects. Descriptors
+and reference-class members and S7 properties, and `name.` for other objects. Descriptors
 follow SCIP's grammar: a name made only of ASCII letters, digits, `_`,
 `+`, `-` and `$` is written bare, any other in backticks with a backtick
 inside doubled, so `print.demo` is `` `print.demo`(). `` and `f<-` is

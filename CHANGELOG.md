@@ -30,6 +30,12 @@ uses [Semantic Versioning](https://semver.org/).
   argument, so an argument with a default added at the end is additive
   and one inserted before an existing positional argument is possibly
   breaking. Python API in `scipr.labels`.
+- S7 classes and generics (#74). `class_ggplot <- S7::new_class("ggplot", ...)`
+  defines `ggplot#`, exported when `class_ggplot` is; its `properties` are
+  fields (`ggplot#data.`), and a `parent` defined in the package is linked
+  as for R6 `inherit`. A variable assigned `new_generic(...)` is a
+  function, with the formals of `fun` or else the dispatch arguments and
+  `...`. S7 methods are not indexed yet.
 
 ### Changed
 
