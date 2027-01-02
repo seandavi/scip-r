@@ -15,7 +15,7 @@ A symbol is part of the API when it is exported: on the old side for a
 removal, the new side for an addition, and both sides for a signature
 change. Otherwise its rows are ``internal``. For API symbols:
 
-- removed or unexported: ``breaking``, except a removed S4 method, which is
+- removed or unexported: ``breaking``, except a removed S4 or S7 method, which is
   ``possibly_breaking`` because a method for a parent class may still
   apply; added or newly exported: ``additive``.
 - signature changes are compared argument by argument, following R's
@@ -241,7 +241,7 @@ def _label(row: Row) -> tuple[str | None, str | None]:
     if not (row["old_exported"] if change == "removed" else row["new_exported"]):
         return "internal", "not exported"
     if change == "removed" and row["is_method"]:
-        return "possibly_breaking", "exported S4 method removed; a parent class's method may apply"
+        return "possibly_breaking", "exported method removed; a parent class's method may apply"
     if change == "removed":
         return "breaking", "exported symbol removed"
     return "additive", "exported symbol added"

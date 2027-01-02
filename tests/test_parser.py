@@ -641,18 +641,19 @@ def test_s4_method_implements_local_generic(testpkg_index: scip.Index) -> None:
     assert list(generic.relationships) == []
 
 
-def test_generic_calls_resolve_to_setgeneric_definition(make_package: MakePackage) -> None:
-    root = make_package(
-        {
-            "R/a.R": (
-                'setGeneric("area", function(x) standardGeneric("area"))\n'
-                "f <- function(s) area(s)\n"
-            )
-        }
-    )
-    idx = build_index(root)
-    occ = symbols_at(idx, "R/a.R")
-    assert occ["scip-r cran pkg 1.0.0 area()."] == [[0, 11, 17], [1, 17, 21]]
+@pytest.mark.parametrize(
+    ("generic", "definition"),
+    [
+        ('setGeneric("area", function(x) standardGeneric("area"))', [0, 11, 17]),
+        ('area <- S7::new_generic("area", "x")', [0, 0, 4]),
+    ],
+)
+def test_generic_calls_resolve_to_generic_definition(
+    make_package: MakePackage, generic: str, definition: list[int]
+) -> None:
+    root = make_package({"R/a.R": f"{generic}\nf <- function(s) area(s)\n"})
+    occ = symbols_at(build_index(root), "R/a.R")
+    assert occ["scip-r cran pkg 1.0.0 area()."] == [definition, [1, 17, 21]]
 
 
 def test_setmethod_signature_forms(make_package: MakePackage) -> None:
@@ -973,6 +974,135 @@ def test_wrapped_r6class_defines_class_and_members(make_package: MakePackage) ->
     assert exported == {"x#": True, "x#f().": True, "x#p.": False, "x.": True}
 
 
+@pytest.mark.parametrize(
+    "definer",
+    [
+        'new_class("point", properties = list(x = class_double, y = class_double))',
+        'S7::new_class(properties = list(x = class_double, y = class_double), name = "point")',
+    ],
+)
+def test_s7_class_and_properties_exported_via_variable(
+    make_package: MakePackage, definer: str
+) -> None:
+    root = make_package({"R/a.R": f"class_point <- {definer}\n"})
+    (root / "NAMESPACE").write_text("export(class_point)\n")
+    idx = build_index(root)
+    K = scip.SymbolInformation.Kind
+    infos = {
+        s.symbol.rsplit(" ", 1)[1]: (s.kind, EXPORTED_DOC in s.documentation)
+        for s in idx.documents[0].symbols
+    }
+    assert infos == {
+        "point#": (K.Class, True),
+        "point#x.": (K.Field, True),
+        "point#y.": (K.Field, True),
+        "class_point.": (K.Variable, True),
+    }
+
+
+def test_s7_parent_relationship(make_package: MakePackage) -> None:
+    root = make_package(
+        {
+            "R/a.R": (
+                'shape <- new_class("shape", parent = S7::S7_object)\n'
+                'blob <- new_class("blob", S7_object)\n'
+                'circle <- new_class("circle", shape)\n'
+                'square <- new_class(parent = shape, name = "square")\n'
+                'dot <- new_class(name = "dot", circle)\n'
+            )
+        }
+    )
+    idx = build_index(root)
+    rels = {
+        s.symbol.rsplit(" ", 1)[1]: [r.symbol for r in s.relationships]
+        for s in idx.documents[0].symbols
+        if s.symbol.endswith("#")
+    }
+    assert rels == {
+        "shape#": [],
+        "blob#": [],
+        "circle#": ["scip-r cran pkg 1.0.0 shape#"],
+        "square#": ["scip-r cran pkg 1.0.0 shape#"],
+        "dot#": ["scip-r cran pkg 1.0.0 circle#"],
+    }
+
+
+def test_s7_method_forms(make_package: MakePackage) -> None:
+    src = (
+        "method(print, class_pt) <- function(x, ...) x\n"
+        "if (FALSE) method(print, class_pt) <- function(x, ...) x\n"
+        "local({\n"
+        "  S7::method(plot, class_pt) <- S7::method(summary, class_pt) <- function(x, ...) x\n"
+        "  a <- local(method(rev, class_pt) <- function(x) x)\n"
+        "})\n"
+        "suppressMessages(method(max, class_pt) <- function(x, ...) x)\n"
+        "local(method(format, class_pt) <- function(x, ...) x)\n"
+        "S7::method(`+`, list(class_pt, S7::class_any)) <- function(e1, e2) e1\n"
+        'method(combine, list(NULL, new_S3_class(class = "by"), other::class_x)) <- combine_fn\n'
+        "method(signature = class_pt, generic = base::length) <- function(x) 1L\n"
+        "pt_list <- method(as.list, class_pt) <- function(x, ...) list()\n"
+        'class_pt <- S7::new_class("point")\n'
+    )
+    idx = build_index(make_package({"R/a.R": src}))
+    methods = {
+        s.symbol.rsplit(" ", 1)[1]
+        for s in idx.documents[0].symbols
+        if s.kind == scip.SymbolInformation.Kind.Method
+    }
+    assert methods == {
+        "`print,point-method`().",
+        "`plot,point-method`().",
+        "`summary,point-method`().",
+        "`rev,point-method`().",
+        "`max,point-method`().",
+        "`format,point-method`().",
+        "`+,point,class_any-method`().",
+        "`combine,NULL,S3<by>,class_x-method`().",
+        "`length,point-method`().",
+        "`as.list,point-method`().",
+    }
+    occ = symbols_at(idx, "R/a.R")
+    assert occ["scip-r cran pkg 1.0.0 `print,point-method`()."] == [[0, 7, 12]]
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "f <- function() method(print, class_pt) <- function(x) x\n",
+        "if (TRUE) method(print, class_pt) <- function(x) x\n",
+        "for (cls in list(class_pt)) method(print, cls) <- function(x) x\n",
+        'method(print, new_S4_class("P", package = "p")) <- function(x) x\n',
+        "method(print, class_pt | class_b) <- function(x) x\n",
+    ],
+)
+def test_s7_methods_not_named_statically_are_skipped(make_package: MakePackage, src: str) -> None:
+    idx = build_index(make_package({"R/a.R": f'class_pt <- S7::new_class("point")\n{src}'}))
+    assert not any(s.symbol.endswith("-method`().") for s in idx.documents[0].symbols)
+
+
+def test_s7_method_generic_export_and_formals(make_package: MakePackage) -> None:
+    root = make_package(
+        {
+            "R/a.R": (
+                'area <- new_generic("area", "shape")\n'
+                "method(area, class_pt) <- function(shape, ...) 0\n"
+                "print_pt <- function(x, digits = 2) x\n"
+                "method(print, class_pt) <- print_pt\n"
+                'class_pt <- new_class("point")\n'
+            )
+        }
+    )
+    (root / "NAMESPACE").write_text("export(area)\n")
+    idx = build_index(root)
+    infos = {s.symbol.rsplit(" ", 1)[1]: s for s in idx.documents[0].symbols}
+    area = infos["`area,point-method`()."]
+    assert [r.symbol for r in area.relationships] == ["scip-r cran pkg 1.0.0 area()."]
+    assert EXPORTED_DOC in area.documentation
+    assert EXPORTED_DOC not in infos["`print,point-method`()."].documentation
+    assert _signatures(idx)["`area,point-method`()."] == "area(shape, ...)"
+    assert _signatures(idx)["`print,point-method`()."] == "print(x, digits = 2)"
+
+
 def test_reference_class_methods(make_package: MakePackage) -> None:
     root = make_package(
         {
@@ -1290,6 +1420,21 @@ def test_signature_setgeneric_use_as_default(make_package: MakePackage) -> None:
     src = 'setGeneric("nrows", useAsDefault = function(x, na.rm = FALSE) NROW(x))\n'
     sigs = _signatures(build_index(make_package({"R/a.R": src})))
     assert sigs["nrows()."] == "nrows(x, na.rm = FALSE)"
+
+
+def test_signature_s7_generic(make_package: MakePackage) -> None:
+    src = (
+        'area <- new_generic("area", "shape")\n'
+        'grow <- S7::new_generic("grow", c("x", "y"), function(x, y, scale = 1) S7_dispatch())\n'
+        'size <- suppressMessages(new_generic("size", "x"))\n'
+    )
+    idx = build_index(make_package({"R/a.R": src}))
+    assert {s.kind for s in idx.documents[0].symbols} == {scip.SymbolInformation.Kind.Function}
+    assert _signatures(idx) == {
+        "area().": "area(shape, ...)",
+        "grow().": "grow(x, y, scale = 1)",
+        "size().": "size(x, ...)",
+    }
 
 
 def test_signature_r6_and_reference_class_methods(make_package: MakePackage) -> None:

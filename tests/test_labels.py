@@ -146,7 +146,7 @@ def test_signature_changes(old: str | None, new: str, label: str | None, reason:
                 "removed", descriptor="`area,Square-method`().", is_method=True, new_exported=None
             ),
             "possibly_breaking",
-            "exported S4 method removed; a parent class's method may apply",
+            "exported method removed; a parent class's method may apply",
         ),
         (row("removed", old_exported=False, new_exported=None), "internal", "not exported"),
         (row("added", old_exported=None), "additive", "exported symbol added"),
